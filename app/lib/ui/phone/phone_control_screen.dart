@@ -9,8 +9,11 @@ import '../../runtime/local_footprint.dart';
 import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
 import '../../state/connection_state.dart';
+import '../../state/android_features.dart';
 import '../../state/hosts_state.dart';
+import '../../state/ios_phone_link_state.dart';
 import '../../state/phone_overlay_prefs.dart';
+import '../../state/phone_skills_state.dart';
 import '../../state/phone_state.dart';
 import '../../state/phone_turn_end.dart';
 import '../common/app_sheet.dart';
@@ -31,13 +34,17 @@ import '../theme/theme.dart';
 import 'action_log_page.dart';
 import 'android_shell_page.dart';
 import 'a11y_restore_sheet.dart';
+import 'always_allow_page.dart';
 import 'app_rules_page.dart';
 import 'dnd_mode_page.dart';
+import 'ios_pet_pip_section.dart';
+import 'ios_phone_link_section.dart';
 import 'phone_disclosure_sheet.dart';
 import 'phone_background_guide.dart';
 import 'phone_unlock_page.dart';
-import 'phone_skill_section.dart';
 import 'phone_self_check_panel.dart';
+import '../chat/widgets/phone_skill_banner.dart';
+import 'phone_skills_page.dart';
 import 'phone_widgets.dart';
 import 'restricted_settings_guide.dart';
 import 'screen_text_sheet.dart';
@@ -90,8 +97,6 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
   bool _ocrSaving = false;
   bool _interruptionBusy = false;
   bool _backgroundGuideShown = false;
-  bool _skillPromptsReady = false;
-  int _skillPromptBaseline = 0;
   int _resumeRead = 0;
 
   PhoneController get _phone => ref.read(phoneProvider.notifier);
@@ -103,13 +108,7 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
     // A fresh read each time the page opens (the provider may be older).
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      final read = ++_resumeRead;
-      final ready = await _phone.refresh();
-      if (!mounted || read != _resumeRead) return;
-      setState(() {
-        _skillPromptsReady = ready;
-        _skillPromptBaseline++;
-      });
+      await _phone.refresh();
     });
   }
 
@@ -120,14 +119,12 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
   }
 
   Future<void> _onResume() async {
+    unawaited(ref.read(phoneLinkProvider.notifier).refresh());
+    // Notifications, 实时活动 or the vendor's permission may have changed in the system settings.
+    ref.invalidate(phoneSystemIslandProvider);
     final read = ++_resumeRead;
-    setState(() => _skillPromptsReady = false);
-    final ready = await _phone.refreshStatus();
+    await _phone.refreshStatus();
     if (!mounted || read != _resumeRead) return;
-    setState(() {
-      _skillPromptsReady = ready;
-      _skillPromptBaseline++;
-    });
     if (!_awaitingA11y) return;
     final on = ref.read(phoneProvider).status.a11y.enabled;
     setState(() {
@@ -319,6 +316,7 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (ref.watch(operatingSystemProvider) == 'ios') return _buildIOS();
     final l10n = context.l10n;
     final state = ref.watch(phoneProvider);
     final blocker = ref.watch(phoneBlockerProvider);
@@ -345,241 +343,323 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
     }
     const gap = SizedBox(height: 24);
 
-    return PhoneSkillAutoPrompt(
-      status: status.skills,
-      enabled: ready && status.skills.available,
-      autoPromptReady: _skillPromptsReady,
-      promptBaseline: _skillPromptBaseline,
-      child: AppPage.list(
-        title: l10n.phoneControlTitle,
-        subtitle: Text(l10n.phoneControlSubtitle),
-        actions: const [AskAiButton(AskAiTopic.phoneControl)],
-        children: [
-          if (blocker != null) ...[_BlockerNote(blocker), const SizedBox(height: 10)],
-          OverviewCard(
-            margin: const EdgeInsets.symmetric(horizontal: 16),
-            leading: const FeatureTile(FeatureKind.phone, size: OverviewCard.avatarSize),
-            title: Text(l10n.phoneControlTitle),
-            subtitle: AnimatedSwitcher(
-              duration: AppMotion.of(context, AppMotion.quick),
-              layoutBuilder: (current, previous) =>
-                  Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
-              child: Text(_statusLine(state, runtime, blocker), key: ValueKey(_statusLine(state, runtime, blocker))),
-            ),
-            onTap: toggle == null ? null : () => _onToggle(!status.enabled),
-            trailing: state.toggling
-                ? const SizedBox.square(
-                    dimension: 22,
-                    child: CircularProgressIndicator(strokeWidth: 2, strokeCap: StrokeCap.round),
-                  )
-                : Switch(value: status.enabled, onChanged: toggle),
+    return AppPage.list(
+      title: l10n.phoneControlTitle,
+      subtitle: Text(l10n.phoneControlSubtitle),
+      actions: const [AskAiButton(AskAiTopic.phoneControl)],
+      children: [
+        if (blocker != null) ...[_BlockerNote(blocker), const SizedBox(height: 10)],
+        OverviewCard(
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+          leading: const FeatureTile(FeatureKind.phone, size: OverviewCard.avatarSize),
+          title: Text(l10n.phoneControlTitle),
+          subtitle: AnimatedSwitcher(
+            duration: AppMotion.of(context, AppMotion.quick),
+            layoutBuilder: (current, previous) =>
+                Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+            child: Text(_statusLine(state, runtime, blocker), key: ValueKey(_statusLine(state, runtime, blocker))),
           ),
-          if (state.policies?.unlocks.isNotEmpty ?? false)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-              child: Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: UnlockedTag(onTap: () => _push(const PhoneUnlockPage())),
+          onTap: toggle == null ? null : () => _onToggle(!status.enabled),
+          trailing: state.toggling
+              ? const SizedBox.square(
+                  dimension: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2, strokeCap: StrokeCap.round),
+                )
+              : Switch(value: status.enabled, onChanged: toggle),
+        ),
+        if (state.policies?.unlocks.isNotEmpty ?? false)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: UnlockedTag(onTap: () => _push(const PhoneUnlockPage())),
+            ),
+          ),
+        if (status.taskInterruption.visible) ...[
+          const SizedBox(height: 12),
+          ListPageCard(
+            children: [
+              ListPageRow(
+                key: const ValueKey('phone-task-interruption'),
+                icon: AppIcons.paused,
+                title: l10n.phoneInterruptionTitle,
+                subtitle: status.taskInterruption.state == 'loading'
+                    ? l10n.phoneInterruptionLoading
+                    : status.taskInterruption.state == 'error'
+                    ? l10n.phoneInterruptionStorageError
+                    : l10n.phoneInterruptionHint(status.taskInterruption.count),
+                trailing: status.taskInterruption.state == 'loading'
+                    ? null
+                    : FixButton(
+                        key: const ValueKey('phone-task-interruption-action'),
+                        label: status.taskInterruption.canAcknowledge
+                            ? l10n.phoneInterruptionAcknowledge
+                            : l10n.phoneInterruptionRetry,
+                        onPressed: !ready || _interruptionBusy
+                            ? null
+                            : () => _taskInterruptionAction(status.taskInterruption.batchToken),
+                      ),
               ),
-            ),
-          if (status.taskInterruption.visible) ...[
-            const SizedBox(height: 12),
-            ListPageCard(
-              children: [
-                ListPageRow(
-                  key: const ValueKey('phone-task-interruption'),
-                  icon: AppIcons.paused,
-                  title: l10n.phoneInterruptionTitle,
-                  subtitle: status.taskInterruption.state == 'loading'
-                      ? l10n.phoneInterruptionLoading
-                      : status.taskInterruption.state == 'error'
-                      ? l10n.phoneInterruptionStorageError
-                      : l10n.phoneInterruptionHint(status.taskInterruption.count),
-                  trailing: status.taskInterruption.state == 'loading'
+            ],
+          ),
+        ],
+        if (task.active) ...[
+          const SizedBox(height: 12),
+          ListPageCard(
+            children: [
+              ListPageRow(
+                icon: task.paused ? AppIcons.paused : AppIcons.phoneControl,
+                iconColor: Theme.of(context).colorScheme.primary,
+                title: task.app == null ? l10n.phoneControlWorking : l10n.phoneControlWorkingApp(task.app!),
+                subtitle: task.paused
+                    ? l10n.commonPaused
+                    : task.waived
+                    ? l10n.phoneControlTaskNoConfirmHint
+                    : l10n.phoneControlFloatingBarHint,
+                trailing: FixButton(label: l10n.commonStop, onPressed: ready ? () => _stopTask(task.id) : null),
+              ),
+            ],
+          ),
+        ],
+        for (final waiting in status.tasks.where(
+          (item) => item.id != null && item.waitingForResources && !item.stopped && !item.finishing && !item.draining,
+        )) ...[
+          const SizedBox(height: 12),
+          ListPageCard(
+            children: [
+              ListPageRow(
+                key: ValueKey('phone-waiting-${waiting.id}'),
+                trailing: FixButton(label: l10n.commonStop, onPressed: ready ? () => _stopTask(waiting.id) : null),
+                icon: AppIcons.phoneControl,
+                title: l10n.phoneTaskWaiting(waiting.id!),
+                subtitle: waiting.waitingForApp != null
+                    ? waiting.waitingForApp!.packageName != null
+                          ? l10n.phoneTaskWaitingApp(waiting.waitingForApp!.packageName!, waiting.waitingForMs ~/ 1000)
+                          : l10n.phoneTaskWaitingUnknown(waiting.waitingForMs ~/ 1000)
+                    : l10n.phoneTaskWaitingScreen(
+                        waiting.waitingForScreen == 'background'
+                            ? l10n.phoneTaskBackgroundResource
+                            : l10n.phoneTaskMainResource,
+                        waiting.waitingForMs ~/ 1000,
+                      ),
+              ),
+            ],
+          ),
+        ],
+        for (final stopped in stoppedSessions.values) ...[
+          const SizedBox(height: 12),
+          ListPageCard(
+            children: [
+              ListPageRow(
+                icon: AppIcons.paused,
+                title: stopped.stopped ? l10n.phoneStoppedTask(stopped.id!) : l10n.phoneFinishingTask(stopped.id!),
+                subtitle: stopped.cleanupFailed
+                    ? l10n.phoneTaskCleanupFailedHint
+                    : stopped.retiring || stopped.draining || stopped.finishing || stopped.pendingCalls > 0
+                    ? l10n.phoneTaskDrainingHint
+                    : l10n.phoneResumeTaskHint,
+                trailing: FixButton(
+                  key: ValueKey('phone-resume-${stopped.id}'),
+                  label: stopped.cleanupFailed ? l10n.phoneCleanupRetry : l10n.phoneResumeTask,
+                  onPressed: !ready
                       ? null
-                      : FixButton(
-                          key: const ValueKey('phone-task-interruption-action'),
-                          label: status.taskInterruption.canAcknowledge
-                              ? l10n.phoneInterruptionAcknowledge
-                              : l10n.phoneInterruptionRetry,
-                          onPressed: !ready || _interruptionBusy
-                              ? null
-                              : () => _taskInterruptionAction(status.taskInterruption.batchToken),
-                        ),
+                      : stopped.cleanupFailed
+                      ? stopped.draining || stopped.settling || stopped.pendingCalls > 0
+                            ? null
+                            : () => _retryTaskCleanup(stopped.id!)
+                      : stopped.retiring ||
+                            stopped.draining ||
+                            stopped.finishing ||
+                            stopped.cleanupFailed ||
+                            stopped.pendingCalls > 0
+                      ? null
+                      : () => _resumeTask(stopped.id!),
                 ),
-              ],
-            ),
-          ],
-          if (task.active) ...[
-            const SizedBox(height: 12),
-            ListPageCard(
-              children: [
-                ListPageRow(
-                  icon: task.paused ? AppIcons.paused : AppIcons.phoneControl,
-                  iconColor: Theme.of(context).colorScheme.primary,
-                  title: task.app == null ? l10n.phoneControlWorking : l10n.phoneControlWorkingApp(task.app!),
-                  subtitle: task.paused
-                      ? l10n.commonPaused
-                      : task.waived
-                      ? l10n.phoneControlTaskNoConfirmHint
-                      : l10n.phoneControlFloatingBarHint,
-                  trailing: FixButton(label: l10n.commonStop, onPressed: ready ? () => _stopTask(task.id) : null),
-                ),
-              ],
-            ),
-          ],
-          for (final waiting in status.tasks.where(
-            (item) => item.id != null && item.waitingForResources && !item.stopped && !item.finishing && !item.draining,
-          )) ...[
-            const SizedBox(height: 12),
-            ListPageCard(
-              children: [
-                ListPageRow(
-                  key: ValueKey('phone-waiting-${waiting.id}'),
-                  trailing: FixButton(label: l10n.commonStop, onPressed: ready ? () => _stopTask(waiting.id) : null),
-                  icon: AppIcons.phoneControl,
-                  title: l10n.phoneTaskWaiting(waiting.id!),
-                  subtitle: waiting.waitingForApp != null
-                      ? waiting.waitingForApp!.packageName != null
-                            ? l10n.phoneTaskWaitingApp(
-                                waiting.waitingForApp!.packageName!,
-                                waiting.waitingForMs ~/ 1000,
-                              )
-                            : l10n.phoneTaskWaitingUnknown(waiting.waitingForMs ~/ 1000)
-                      : l10n.phoneTaskWaitingScreen(
-                          waiting.waitingForScreen == 'background'
-                              ? l10n.phoneTaskBackgroundResource
-                              : l10n.phoneTaskMainResource,
-                          waiting.waitingForMs ~/ 1000,
-                        ),
-                ),
-              ],
-            ),
-          ],
-          for (final stopped in stoppedSessions.values) ...[
-            const SizedBox(height: 12),
-            ListPageCard(
-              children: [
-                ListPageRow(
-                  icon: AppIcons.paused,
-                  title: stopped.stopped ? l10n.phoneStoppedTask(stopped.id!) : l10n.phoneFinishingTask(stopped.id!),
-                  subtitle: stopped.cleanupFailed
-                      ? l10n.phoneTaskCleanupFailedHint
-                      : stopped.retiring || stopped.draining || stopped.finishing || stopped.pendingCalls > 0
-                      ? l10n.phoneTaskDrainingHint
-                      : l10n.phoneResumeTaskHint,
-                  trailing: FixButton(
-                    key: ValueKey('phone-resume-${stopped.id}'),
-                    label: stopped.cleanupFailed ? l10n.phoneCleanupRetry : l10n.phoneResumeTask,
-                    onPressed: !ready
-                        ? null
-                        : stopped.cleanupFailed
-                        ? stopped.draining || stopped.settling || stopped.pendingCalls > 0
-                              ? null
-                              : () => _retryTaskCleanup(stopped.id!)
-                        : stopped.retiring ||
-                              stopped.draining ||
-                              stopped.finishing ||
-                              stopped.cleanupFailed ||
-                              stopped.pendingCalls > 0
-                        ? null
-                        : () => _resumeTask(stopped.id!),
-                  ),
-                ),
-              ],
-            ),
-          ],
+              ),
+            ],
+          ),
+        ],
+        gap,
+        if (!state.loaded)
+          const QuietSpinner(padding: EdgeInsets.symmetric(vertical: 32))
+        else if (ready) ...[
+          if (status.enabled) ..._setup(status) else const _WhatItDoes(),
           gap,
-          if (!state.loaded)
-            const QuietSpinner(padding: EdgeInsets.symmetric(vertical: 32))
-          else if (ready) ...[
-            if (status.enabled) ..._setup(status) else const _WhatItDoes(),
+          ..._rules(state),
+          gap,
+          if (status.enabled) ...[
+            ListPageCard(
+              children: [
+                ListPageRow(
+                  icon: AppIcons.dndMode,
+                  spot: SettingsIndex.entry(SettingsPageId.phoneDnd),
+                  subtitle: dndSummary(status.background),
+                  onTap: () => _push(const PhoneDndPage()),
+                ),
+                if (PhoneSkillBanner.supported) const _SkillsRow(),
+              ],
+            ),
             gap,
-            ..._rules(state),
-            gap,
-            if (status.enabled) ...[
+          ],
+          PhoneOptionsFold(
+            key: const ValueKey('phone-more-options'),
+            title: l10n.phoneControlAdvanced,
+            initiallyOpen: [
+              Spots.phoneA11yRestore,
+              Spots.phoneAutoCollapse,
+              Spots.phoneEdgeGlow,
+              Spots.phoneSystemIsland,
+              Spots.phoneReturn,
+              Spots.phoneBackgroundGuide,
+            ].any((spot) => spot.id == targetSpot),
+            children: [
+              if (status.enabled) ...[
+                _floatingBar(),
+                gap,
+                ListPageCard(
+                  children: [
+                    ListPageRow(
+                      key: const Key('phone-a11y-restore'),
+                      icon: AppIcons.keepAlive,
+                      spot: Spots.phoneA11yRestore,
+                      subtitle: status.a11yKeeper.granted ? l10n.phoneEnabled : l10n.a11yRestoreNeedsGrant,
+                      onTap: () => showA11yRestoreSheet(context),
+                    ),
+                    ListPageRow(
+                      icon: AppIcons.keepAlive,
+                      spot: SettingsIndex.entry(SettingsPageId.background),
+                      subtitle: l10n.phoneControlKeepAliveHint,
+                      onTap: () => _push(const BackgroundGuidePage()),
+                    ),
+                    ListPageRow(
+                      icon: AppIcons.backgroundPrompt,
+                      spot: Spots.phoneBackgroundGuide,
+                      onTap: _showBackgroundGuide,
+                    ),
+                  ],
+                ),
+                gap,
+              ],
               ListPageCard(
                 children: [
                   ListPageRow(
-                    icon: AppIcons.dndMode,
-                    spot: SettingsIndex.entry(SettingsPageId.phoneDnd),
-                    subtitle: dndSummary(status.background),
-                    onTap: () => _push(const PhoneDndPage()),
+                    key: const ValueKey('phone-self-check-entry'),
+                    icon: AppIcons.readScreen,
+                    title: l10n.phoneSelfCheckTitle,
+                    onTap: () => _push(const PhoneSelfCheckPage()),
                   ),
                 ],
               ),
               gap,
-            ],
-            PhoneOptionsFold(
-              key: const ValueKey('phone-more-options'),
-              title: l10n.phoneControlAdvanced,
-              initiallyOpen: [
-                Spots.phoneA11yRestore,
-                Spots.phoneAutoCollapse,
-                Spots.phoneReturn,
-                Spots.phoneBackgroundGuide,
-              ].any((spot) => spot.id == targetSpot),
-              children: [
-                if (status.enabled) ...[
-                  _floatingBar(),
-                  gap,
-                  ListPageCard(
-                    children: [
-                      ListPageRow(
-                        key: const Key('phone-a11y-restore'),
-                        icon: AppIcons.keepAlive,
-                        spot: Spots.phoneA11yRestore,
-                        subtitle: status.a11yKeeper.granted ? l10n.phoneEnabled : l10n.a11yRestoreNeedsGrant,
-                        onTap: () => showA11yRestoreSheet(context),
-                      ),
-                      ListPageRow(
-                        icon: AppIcons.keepAlive,
-                        spot: SettingsIndex.entry(SettingsPageId.background),
-                        subtitle: l10n.phoneControlKeepAliveHint,
-                        onTap: () => _push(const BackgroundGuidePage()),
-                      ),
-                      ListPageRow(
-                        icon: AppIcons.backgroundPrompt,
-                        spot: Spots.phoneBackgroundGuide,
-                        onTap: _showBackgroundGuide,
-                      ),
-                    ],
+              _localOcr(state),
+              gap,
+              ListPageCard(
+                children: [
+                  ListPageRow(
+                    key: const ValueKey('android-shell-entry'),
+                    icon: AppIcons.terminal,
+                    spot: SettingsIndex.entry(SettingsPageId.phoneAndroidShell),
+                    onTap: () => _push(const AndroidShellPage()),
                   ),
-                  gap,
                 ],
-                ListPageCard(
-                  children: [
-                    ListPageRow(
-                      key: const ValueKey('phone-self-check-entry'),
-                      icon: AppIcons.readScreen,
-                      title: l10n.phoneSelfCheckTitle,
-                      onTap: () => _push(const PhoneSelfCheckPage()),
-                    ),
-                  ],
-                ),
-                gap,
-                _localOcr(state),
-                if (status.skills.available) ...[gap, PhoneSkillSection(status: status.skills)],
-                gap,
-                ListPageCard(
-                  children: [
-                    ListPageRow(
-                      key: const ValueKey('android-shell-entry'),
-                      icon: AppIcons.terminal,
-                      spot: SettingsIndex.entry(SettingsPageId.phoneAndroidShell),
-                      onTap: () => _push(const AndroidShellPage()),
-                    ),
-                  ],
-                ),
-                gap,
-                _recentActions(state),
-              ],
-            ),
-            // Said only while it is true: lifted rules are named by the tag above.
-            if (state.policies?.unlocks.isEmpty ?? true) PageFootnote(l10n.phoneSensitiveActionsNote),
-          ],
+              ),
+              gap,
+              _recentActions(state),
+            ],
+          ),
+          // Said only while it is true: lifted rules are named by the tag above.
+          if (state.policies?.unlocks.isEmpty ?? true) PageFootnote(l10n.phoneSensitiveActionsNote),
         ],
+      ],
+    );
+  }
+
+  Widget _buildIOS() {
+    final l10n = context.l10n;
+    final state = ref.watch(phoneProvider);
+    final status = state.status;
+    final link = ref.watch(phoneLinkProvider).status;
+    final returnAfterDone = ref.watch(phoneReturnPrefProvider);
+    Future<void> setEnabled(bool value) async {
+      if (await ref.read(phoneChannelProvider).setEnabled(value)) {
+        await ref.read(phoneProvider.notifier).refreshStatus();
+      }
+    }
+
+    // The runner's `bridgeListening` is the XCTest route only; the on-device connection says
+    // ready by its own switch and record.
+    final linkSet = link != null && link.enabled && link.pairingPresent;
+    final taskRow = status.task.active
+        ? ListPageRow(
+            icon: AppIcons.phoneControl,
+            title: l10n.phoneControlWorking,
+            trailing: FixButton(label: l10n.commonStop, onPressed: () => unawaited(_stopTask(status.task.id))),
+          )
+        : null;
+    final returnRow = MergeSemantics(
+      child: ListPageRow(
+        icon: AppIcons.returnToApp,
+        spot: Spots.phoneReturn,
+        subtitle: l10n.phoneIosReturnHint,
+        subtitleMaxLines: 3,
+        onTap: () => unawaited(_setReturn(!returnAfterDone)),
+        trailing: Switch.adaptive(value: returnAfterDone, onChanged: (value) => unawaited(_setReturn(value))),
       ),
+    );
+
+    return AppPage.list(
+      title: l10n.phoneControlTitle,
+      children: [
+        const PhoneLinkClipboardCard(),
+        OverviewCard(
+          margin: const EdgeInsets.symmetric(horizontal: 16),
+          leading: const FeatureTile(FeatureKind.phone, size: OverviewCard.avatarSize),
+          title: Text(l10n.phoneControlTitle),
+          subtitle: Text(
+            !status.enabled
+                ? l10n.phoneControlNotEnabled
+                : linkSet || status.bridgeListening
+                ? l10n.phoneControlReady
+                : l10n.phoneIosNeedsSetup,
+          ),
+          trailing: Switch.adaptive(
+            value: status.enabled,
+            onChanged: state.loaded ? (value) => unawaited(setEnabled(value)) : null,
+          ),
+        ),
+        const SizedBox(height: 24),
+        if (link == null) ...[
+          // A build without the on-device connection: the runner alone.
+          ListPageCard(
+            title: l10n.phoneIosServiceTitle,
+            children: [
+              ListPageRow(
+                icon: AppIcons.phoneControl,
+                title: l10n.phoneIosServiceTitle,
+                subtitle: l10n.phoneIosServiceHint,
+                subtitleMaxLines: 4,
+              ),
+              returnRow,
+              ?taskRow,
+            ],
+          ),
+          PageFootnote(l10n.phoneIosSetupHint),
+        ] else ...[
+          if (taskRow != null) ...[
+            ListPageCard(children: [taskRow]),
+            const SizedBox(height: 24),
+          ],
+          const PhoneLinkSection(),
+          PageFootnote(l10n.iosPhoneLinkIntro),
+          const SizedBox(height: 24),
+          const IosPetPipSection(),
+          PageFootnote(l10n.iosPetPipHint),
+          const SizedBox(height: 24),
+          ListPageCard(children: [returnRow]),
+          const SizedBox(height: 24),
+          const PhoneLinkExtrasSection(),
+        ],
+      ],
     );
   }
 
@@ -687,10 +767,17 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
 
   Future<void> _setAutoCollapse(bool on) => ref.read(phoneOverlayPrefsProvider.notifier).setAutoCollapse(on);
 
-  /// 悬浮条: 闲置时不透明度, 闲置时自动收起, 完成后返回 dsh-go.
+  Future<void> _setEdgeGlow(bool on) => ref.read(phoneOverlayPrefsProvider.notifier).setEdgeGlow(on);
+
+  Future<void> _setSystemIsland(bool on) => ref.read(phoneOverlayPrefsProvider.notifier).setSystemIsland(on);
+
+  /// 悬浮条: 闲置时不透明度, 闲置时自动收起, 屏幕边缘光效, 用系统灵动岛显示, 完成后返回 dsh-go.
   Widget _floatingBar() {
     final overlay = ref.watch(phoneOverlayPrefsProvider);
     final returnAfterDone = ref.watch(phoneReturnPrefProvider);
+    // The switch works only where the phone has its own island; elsewhere the row says why not.
+    final island = ref.watch(phoneSystemIslandProvider).value ?? (vendor: false, shows: false);
+    final islandOn = island.vendor && overlay.systemIsland;
     return ListPageCard(
       title: context.l10n.phoneFloatingBar,
       children: [
@@ -704,7 +791,33 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
             spot: Spots.phoneAutoCollapse,
             subtitle: context.l10n.phoneAutoCollapseHint,
             onTap: () => unawaited(_setAutoCollapse(!overlay.autoCollapse)),
-            trailing: Switch(value: overlay.autoCollapse, onChanged: (v) => unawaited(_setAutoCollapse(v))),
+            trailing: Switch.adaptive(value: overlay.autoCollapse, onChanged: (v) => unawaited(_setAutoCollapse(v))),
+          ),
+        ),
+        MergeSemantics(
+          child: ListPageRow(
+            icon: AppIcons.edgeGlow,
+            spot: Spots.phoneEdgeGlow,
+            subtitle: context.l10n.phoneEdgeGlowHint,
+            onTap: () => unawaited(_setEdgeGlow(!overlay.edgeGlow)),
+            trailing: Switch.adaptive(value: overlay.edgeGlow, onChanged: (v) => unawaited(_setEdgeGlow(v))),
+          ),
+        ),
+        MergeSemantics(
+          child: ListPageRow(
+            icon: AppIcons.systemIsland,
+            spot: Spots.phoneSystemIsland,
+            subtitle: !island.vendor
+                ? context.l10n.phoneSystemIslandUnsupported
+                : islandOn && !island.shows
+                ? context.l10n.phoneSystemIslandOff
+                : context.l10n.phoneSystemIslandHint,
+            subtitleMaxLines: 3,
+            onTap: island.vendor ? () => unawaited(_setSystemIsland(!overlay.systemIsland)) : null,
+            trailing: Switch.adaptive(
+              value: islandOn,
+              onChanged: island.vendor ? (v) => unawaited(_setSystemIsland(v)) : null,
+            ),
           ),
         ),
         MergeSemantics(
@@ -713,7 +826,7 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
             spot: Spots.phoneReturn,
             subtitle: context.l10n.phoneReturnAfterDoneHint,
             onTap: () => unawaited(_setReturn(!returnAfterDone)),
-            trailing: Switch(value: returnAfterDone, onChanged: (v) => unawaited(_setReturn(v))),
+            trailing: Switch.adaptive(value: returnAfterDone, onChanged: (v) => unawaited(_setReturn(v))),
           ),
         ),
       ],
@@ -796,6 +909,12 @@ class _PhoneControlScreenState extends ConsumerState<PhoneControlScreen> {
             spot: SettingsIndex.entry(SettingsPageId.phoneUnlocks),
             subtitle: phoneUnlockSummary(context.l10n, policies) ?? context.l10n.phoneControlLoading,
             onTap: () => _push(const PhoneUnlockPage()),
+          ),
+          ListPageRow(
+            icon: AppIcons.allowed,
+            spot: SettingsIndex.entry(SettingsPageId.phoneAlwaysAllow),
+            subtitle: phoneAlwaysAllowSummary(context.l10n, policies) ?? context.l10n.phoneControlLoading,
+            onTap: policies == null ? null : () => _push(const PhoneAlwaysAllowPage()),
           ),
         ],
       ),
@@ -962,6 +1081,34 @@ class _YoursGroup extends ConsumerWidget {
           onTap: () => onLink(_ConfirmLink.unlocks),
         ),
       ],
+    );
+  }
+}
+
+/// 手机技能 · 已学会 6 项 · 2 份待确认 (docs/design/phone-skills.md §6.1).
+class _SkillsRow extends ConsumerWidget {
+  const _SkillsRow();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final data = ref.watch(phoneSkillsProvider).value;
+    final skills = data?.skills.length ?? 0;
+    final drafts = data?.drafts.length ?? 0;
+    return ListPageRow(
+      key: const ValueKey('phone-skills'),
+      icon: AppIcons.skill,
+      spot: SettingsIndex.entry(SettingsPageId.phoneSkills),
+      subtitle: data == null
+          ? null
+          : drafts > 0
+          ? l10n.phoneSkillsSummaryDrafts(skills, drafts)
+          : skills > 0
+          ? l10n.phoneSkillsSummary(skills)
+          : l10n.phoneSkillsSummaryNone,
+      onTap: () =>
+          Navigator.of(context)
+              .push(MaterialPageRoute<void>(builder: (_) => PhoneSkillsPage(drafts: drafts > 0 && skills == 0))),
     );
   }
 }

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../performance/performance_state.dart';
+import '../../../state/android_features.dart';
 import '../../../state/ask_ai.dart' show askAiAvailableProvider;
 import '../../../state/engine_settings_state.dart';
 import '../../../state/hosts_state.dart';
@@ -101,8 +102,6 @@ class SettingsSearchPage extends ConsumerStatefulWidget {
 class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   final _field = TextEditingController();
   final _focus = FocusNode();
-  static final _zh = lookupL10n(AppLocale.zhCN);
-  static final _en = lookupL10n(AppLocale.en);
 
   @override
   void dispose() {
@@ -157,16 +156,11 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final query = _field.text;
-    final extra = ref.watch(_pluginSpotsProvider);
-    final hits = query.trim().isEmpty
-        ? const <SearchHit>[]
-        : searchSettings(
-            query,
-            spots: [...SettingsIndex.spots, ...extra],
-            features: ref.watch(featureSectionsProvider),
-            zh: _zh,
-            en: _en,
-          );
+    ref.watch(_pluginSpotsProvider); // alive between searches, as before the index
+    final androidFeatures = ref.watch(androidSystemFeaturesProvider);
+    List<SearchHit> search({required bool androidFeatures}) =>
+        ref.watch(_searchIndexProvider((androidFeatures: androidFeatures, locale: l10n.localeName))).search(query);
+    final hits = query.trim().isEmpty ? const <SearchHit>[] : search(androidFeatures: androidFeatures);
     final session = ref.watch(currentSessionProvider);
     return AppPage(
       title: l10n.searchSettingsHint,
@@ -188,7 +182,7 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
             if (query.trim().isEmpty)
               ..._idle(context)
             else if (hits.isEmpty)
-              _NoResults(query: query.trim())
+              _NoResults(query: query.trim(), notHere: !androidFeatures && search(androidFeatures: true).isNotEmpty)
             else ...[
               for (final (title, group) in [
                 (l10n.commonSettings, hits.where((h) => !h.isFeature).toList()),
@@ -252,6 +246,21 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   }
 }
 
+typedef _IndexKey = ({bool androidFeatures, String locale});
+
+/// Catalog or language changes rebuild the index; query edits do not.
+/// Older plugin titles use AppLocale.current even when passed a locale.
+final _searchIndexProvider = Provider.autoDispose.family<SettingsSearchIndex, _IndexKey>(
+  (ref, key) => SettingsSearchIndex(
+    spots: [...SettingsIndex.spots, ...ref.watch(_pluginSpotsProvider)],
+    features: ref.watch(featureSectionsProvider),
+    zh: lookupL10n(AppLocale.zhCN),
+    en: lookupL10n(AppLocale.en),
+    androidFeatures: key.androidFeatures,
+    ios: ref.watch(operatingSystemProvider) == 'ios',
+  ),
+);
+
 /// A plugin's own settings form, found once the host has said it has one,
 /// under the name 设置 › 引擎参数 › 插件 lists it by (in both languages).
 /// Only when the host's settings were read already: opening search doesn't
@@ -293,7 +302,7 @@ class _SpotResult extends ConsumerWidget {
         unavailableReason(ref, spot.condition, l10n) ??
         (spot.isEntry ? null : unavailableReason(ref, SettingsIndex.page(spot.page).condition, l10n));
     return ListPageRow(
-      title: spot.title(l10n),
+      title: spot.titleOn(harmony: ref.watch(operatingSystemProvider) == 'ohos')(l10n),
       titleNote: hit.synonym,
       subtitle: reason ?? SettingsIndex.path(spot, l10n).join(' › '),
       onTap: () => onOpen(spot, available: reason == null),
@@ -304,9 +313,12 @@ class _SpotResult extends ConsumerWidget {
 /// No settings matched: the question, as typed, for 问 AI (not in 网页模式,
 /// where there is no native chat to take it).
 class _NoResults extends ConsumerWidget {
-  const _NoResults({required this.query});
+  const _NoResults({required this.query, required this.notHere});
 
   final String query;
+
+  /// Android's version would have found it: a feature this one lacks, not a typo.
+  final bool notHere;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -314,7 +326,7 @@ class _NoResults extends ConsumerWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        FeatureMessage(icon: AppIcons.noResults, title: l10n.searchNoResults),
+        FeatureMessage(icon: AppIcons.noResults, title: notHere ? l10n.harmonySearchUnavailable : l10n.searchNoResults),
         if (ref.watch(askAiAvailableProvider))
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),

@@ -38,7 +38,7 @@
 
 下载复用 `ApkDownloader`，沿用 Range 续传、取消、重试与 SHA-256。包装传输只接受本次固定的内容寻址 URL，禁止跳转，严格校验 Content-Range 和总长；没有 Content-Length 时也在超过目录 `size` 前中止流。有界正文使用保留上游取消传播的 `Stream.map`，避免额外的异步生成器在等待下一块时阻碍取消；这不承诺网络或文件系统立即完成清理。
 
-空间预检的预算为 ZIP、128 MiB staging、伙伴 runtime 的复制量和 4 MiB 余量。Android 既有的 update info 提供 `cacheDir` 可用空间；调用方可注入与目标目录同文件系统的更精确探针。预检不预留磁盘空间，未知剩余空间也不表示「足够」。本层直接取得的存储错误数字码 28、122 映射成 `workshop_no_space`，其他或未知码为 `workshop_storage`。既有下载器把写入失败归并为 storage，丢失原 errno，因此本层在该失败后再查空间：预算不足返回 `workshop_no_space`，探针不可用或预算足够仍返回 `workshop_storage`。该探针只说明查询时预算是否够用，不能证明刚才的写入失败原因，也不能排除已经丢失的配额错误。
+空间预检的预算为 ZIP、256 MiB staging、伙伴 runtime 的复制量和 4 MiB 余量。Android 既有的 update info 提供 `cacheDir` 可用空间；调用方可注入与目标目录同文件系统的更精确探针。预检不预留磁盘空间，未知剩余空间也不表示「足够」。本层直接取得的存储错误数字码 28、122 映射成 `workshop_no_space`，其他或未知码为 `workshop_storage`。既有下载器把写入失败归并为 storage，丢失原 errno，因此本层在该失败后再查空间：预算不足返回 `workshop_no_space`，探针不可用或预算足够仍返回 `workshop_storage`。该探针只说明查询时预算是否够用，不能证明刚才的写入失败原因，也不能排除已经丢失的配额错误。
 
 伙伴解压写入失败时保留原始的存储错误类型、errno 和栈，再由既有映射给出 `no_space` 或 `storage`。写入失败后关闭输出流，以及失败事务最后关闭输入流，都不能遮蔽主错误；正常写入后的输出 close 失败仍为 `storage`，非存储的提取错误仍为 `notAPack`。生产路径在 `compute` isolate 里提取；仅测试构造器可替换一个输出文件流边界，并在当前 isolate 执行同一安装事务。依赖的控制流按官方 archive v4.6.0 标签 commit `3852d7e402a2a796d3f2af00ac3c28f129c0bb78` 的源码核对。
 
@@ -97,7 +97,7 @@ Companion 槽位的列表读取将预期的收据、存储和恢复错误经既�
 
 不同目标也会等待前一项完成，资源库可能因此更久持有自己的队列；尚未完成的写入会延迟所有后续导出。写入回调只应生成本次 staging，不得递归等待另一次导出。该并发承诺限于同一 App isolate 的这些导出 API，不是跨 isolate、跨进程或外部文件系统写入者之间的 no-replace 原语；最后一次检查与普通 rename 之间仍不具备这种原子保证。
 
-伙伴导出对每张 PNG 复用 `pngIntact` 的完整校验：8 MiB 文件、每边 4096、16 MiB 解码后 RGBA、CRC / IDAT 和像素解码。超界或损坏在 prepare 返回前以稳定错误拒绝，不缩小一般本地导入范围，也不放宽 Worker。导出的 JSON 成员仍限 1 MiB；空的许可 / notice 文件省略。缺少 `character.model` 时沿用舞台的 index 首模型顺序，不能因为另一个模型路径更浅而换角色。
+伙伴导出只读每张 PNG 的签名和 IHDR：单边最多 8192（2026-11-15 放宽：Live2D 贴图常见 4096×4096，按宠物精灵图的 4096 / 16 MiB 解码门会被拦），像素交给 WebView 解码。单个成员最多 32 MiB，JSON 成员最多 8 MiB，开头的 UTF-8 BOM 照常读；空的许可 / notice 文件省略。缺少 `character.model` 时沿用舞台的 index 首模型顺序，不能因为另一个模型路径更浅而换角色。
 
 ### 为本次投稿选择公开图
 
@@ -188,7 +188,7 @@ token 的本地格式门与 Worker 一致，为 1–255 个 `[A-Za-z0-9_]` 字�
 
 公开预览图：条目带 `preview` 时，发现页的行、详情（行首方块和一张大图）和已安装页的行显示它；地址只取 `WorkshopClient.publicPreviewUri`，和包同一个来源，页面不自己拼。像素宠物按 `FilterQuality.none` 画，伙伴封面按显示尺寸解码。没有图、还没加载出来或加载失败时退回标题首字的方块，不影响安装和刷新，也不当作包有问题。组件在 `workshop_widgets.dart`（`WorkshopEntryAvatar`、`WorkshopPreviewPanel`）。
 
-投稿时选预览（`workshop_publish_preview.dart`）：工坊的 capabilities 声明收 `pet-idle` 时，宠物默认带预览，表单里一个开关可以关掉；收 `companion-preview` 时，伙伴可以选一张 PNG 当封面。选文件先看大小，超过 2 MiB 不读；封面按数据层的上限先在本机校验，不合格的原因写在那一行下面，什么也不设。每次改动都交给 `setPreview`，它丢掉已打好的包并收回权利声明，表单里已填的文字不动。打好的包那一步写明会公开的是哪张图，或者不带图。
+投稿时选预览（`workshop_publish_preview.dart`）：工坊的 capabilities 声明收 `pet-idle` 时，宠物默认带预览，表单里一个开关可以关掉；收 `companion-preview` 或 `theme-preview` 时，可以选 JPEG、PNG、WebP 等设备能解码的图片作封面。手机只读不超过 32 MiB 的源文件，最多解码 5000 万像素；按比例缩小首帧并编码成既有协议的静态 PNG。不合格的原因写在封面一行下面，什么也不设。每次改动都交给 `setPreview`，它丢掉已打好的包并收回权利声明，表单里已填的文字不动。选来源时启动一次自动预览：宠物按待机首帧做本地缩略图（Worker 仍从投稿包派生公开图），主题渲染固定示例聊天，伙伴在隔离舞台只抓角色画布。表单和打包确认页可查看生成结果；更换来源、进入打包步骤或手选封面会令晚到结果失效，失败仍可手选或不带图投稿。
 
 放下用不了的本机记录（`workshop_publish_recovery.dart`）：`canRequestPendingAbandonment` 为真时，检查失败、没交完和结果这三步多一个次要的「放下这条记录」。点了先只读本机记录（`requestPendingAbandonment`），拿到 offer 后用对话框说清范围：只是这个账号在这个工坊的一条，还是本机记录整体读不出、要清掉所有账号的未完成记录；并写明工坊不会收到取消。确认时交回的是对话框据以显示的同一个 offer 对象；过期的确认显示成文字，让用户再点一次。
 

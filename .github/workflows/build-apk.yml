@@ -125,9 +125,10 @@ jobs:
       - name: APK (arm64, 并存版 .dev applicationId)
         run: |
           source tooling/env.sh
-          # 上一步的 build-apk.sh 退出时停掉了 Gradle daemon；这里由新 daemon 读取
-          # DSH_APP_ID_SUFFIX，applicationIdSuffix 才会生效（daemon 缓存启动时的环境变量）。
-          DSH_APP_ID_SUFFIX=.dev bash tooling/build-apk.sh -f arm64 \
+          # 上游 1.4 起并存包用 DSH_SIDE_BUILD；保留 .dev 后缀，装上去仍是同一个 uid
+          # （Magisk 里那条 root 授权记录才不会失效）。
+          # 上一步的 build-apk.sh 退出时停掉了 Gradle daemon；这里由新 daemon 读取环境变量。
+          DSH_SIDE_BUILD=1 DSH_SIDE_SUFFIX=.dev bash tooling/build-apk.sh -f arm64 \
             --build-name "${DSH_VERSION_NAME}-dev" -n "$DSH_VERSION_CODE"
           cp app/build/app/outputs/flutter-apk/app-arm64-release.apk out-apk/dsh-go-arm64-dev.apk
           ls -lh out-apk
