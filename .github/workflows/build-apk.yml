@@ -119,7 +119,7 @@ jobs:
           echo "DSH_VERSION_NAME=$name" >> "$GITHUB_ENV"
           echo "DSH_VERSION_CODE=$code" >> "$GITHUB_ENV"
           mkdir -p out-apk
-          bash tooling/build-apk.sh -f arm64 --build-name "$name" -n "$code"
+          bash tooling/build-apk.sh -f arm64 --build-name "$name" -n "$code" --no-companion
           cp app/build/app/outputs/flutter-apk/app-arm64-release.apk out-apk/dsh-go-arm64.apk
 
       - name: APK (arm64, 并存版 .dev applicationId)
@@ -129,7 +129,7 @@ jobs:
           # （Magisk 里那条 root 授权记录才不会失效）。
           # 上一步的 build-apk.sh 退出时停掉了 Gradle daemon；这里由新 daemon 读取环境变量。
           DSH_SIDE_BUILD=1 DSH_SIDE_SUFFIX=.dev bash tooling/build-apk.sh -f arm64 \
-            --build-name "${DSH_VERSION_NAME}-dev" -n "$DSH_VERSION_CODE"
+            --build-name "${DSH_VERSION_NAME}-dev" -n "$DSH_VERSION_CODE" --no-companion
           cp app/build/app/outputs/flutter-apk/app-arm64-release.apk out-apk/dsh-go-arm64-dev.apk
           ls -lh out-apk
 
