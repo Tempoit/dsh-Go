@@ -198,7 +198,6 @@ class LocalRuntimeController extends Notifier<LocalRuntimeState> {
         visualReplies: settings.visualReplies,
       ),
     );
-    );
   }
 
   /// Starts in [mode]; [EngineMode.normal] from safe mode begins the two-minute trial.
